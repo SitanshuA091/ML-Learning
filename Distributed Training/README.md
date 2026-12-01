@@ -16,13 +16,17 @@ no code change upgrade hardware setup to more compute and memory.
 - **Model Parallelism** - If Model cannot fit within a single GPU then we need to break the model into smaller layers and let each GPU process a part of the forward/backprop step during gradient descent
 - data Parallelism and model parallelism can be ciombined to create a a hybrid option
 
-**Gradient Accumalation** 
-given ypred = x1w1 + x2w2 + b
-goal becomes to use stochastic grad descent to find values of params w1, w2 and b such that MSE loss b/w ypred and ytaget is minimized.
-argmin(ypred-ytarget)^2
+## **Gradient Accumalation** 
+given:-   
+**y<sub>pred</sub> = x<sub>1</sub>w<sub>1</sub> + x<sub>2</sub>w<sub>2</sub> + b**  
+The goal becomes to use stochastic gradient descent to find values of params w1, w2 and b such that MSE loss b/w y<sub>pred</sub> and y<sub>taget</sub> is minimized.
+```python
+argmin(ypred-ytarget)
 (w1,w2,b)  
-pytorch will create a computational graph taking inputs x1 and x2 and params of weights and the bias b which produces the prediction which is compared against the target, model runs backpropogatioon to minimizethe loss b/w the target and the predictions, `loss.backward()` will calculate the gradient w.r.t param. `optimizer.step()` will update the value of each param using the gradient - param(new) = param(old) - a * grad, ,`optimizer.zero()`- zeroes out all gradients next we run forward on next data items with all steps.
-this is running without grad accumalation, with gradient accumalation we accumalate gradients from say prior 2 steps and update w1, w2, b with gradients every 2 items, we do not do optimizer.zero() say on odd data items and because of that g1 stays and then g2 is calculated and while updation of w1 we use g1+g2 both.
+```
+pytorch will create a computational graph taking inputs x<sub>1</sub> and x<sub>2</sub> and params of weights and the bias b which produces the prediction which is compared against the target, model runs backpropogatioon to minimizethe loss b/w the target and the predictions, `loss.backward()` will calculate the gradient w.r.t param. `optimizer.step()` will update the value of each param using the gradient - param(new) = param(old) - a * grad, ,`optimizer.zero()`- zeroes out all gradients next we run forward on next data items with all steps.
+this is running without grad accumalation,   
+with gradient accumalation we accumalate gradients from say prior 2 steps and update w1, w2, b with gradients every 2 items, we do not do `optimizer.zero()` say on odd data items and because of that g<sub>1</sub> stays and then g<sub>2</sub> is calculated and while updation of w<sub>1</sub> we use g<sub>1</sub>+g<sub>2</sub> both.
 
 ## DDP TRAINING
 <em>**node** - GPU server</em>
