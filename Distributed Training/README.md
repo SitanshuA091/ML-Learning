@@ -1,7 +1,7 @@
-## Distributed Training
-- Distributed training is required when GPU memory may not be enough
-- we are forced to use a small batch size because bigger batch size givves OOM errors
-- training dataset maybe too large
+# Distributed Training
+ Distributed training is required when GPU memory may not be enough  
+we are forced to use a small batch size because bigger batch size givves OOM errors  
+training dataset maybe too large
 
 Training setup needs to be scaled  
 **Vertical Scaling**
