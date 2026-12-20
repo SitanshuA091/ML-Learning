@@ -1,4 +1,4 @@
-## Distributed Data Parallelism
+## Distributed Training
 - Distributed training is required when GPU memory may not be enough
 - we are forced to use a small batch size because bigger batch size givves OOM errors
 - training dataset maybe too large
@@ -55,6 +55,7 @@ simple eg. four GPU nodes we have 8 = batch size 4 batches are trained now G1, G
 - `torchrun` will use two env variables local_rank and global_rank 
   - local rank is the ID of the GPU on the local computer, its useful when we want to print only on 1 GPU per system
   - global rank (RANK) - indicates globally unique ID among all nodes in the cluster, its useful when we want to use a specific GPU to perform an operation amongst all others.(eg. to save checkpoints or to initialize services like W&B)
+
 ### **PRACTICAL CODE TIPS and Template**
 - Use `local_rank` and `rank` from configs
 - Introduce a new param in Dataloader `sample = DistributedDataSampler(train_dataset, shuffle = True)` and keep shuffle = False in Dataloader params.
@@ -65,8 +66,83 @@ simple eg. four GPU nodes we have 8 = batch size 4 batches are trained now G1, G
 - use `init_processgroup(backend = 'nccl')`
 - use `torch.save()` in the if globsl_rank ==0 only on one GPU server we wanna save checkpoints.
 
-**DDp in Pytorch**
-- Pytorch synchronizes gradients when loss.backward is called 
-- we can use `no_sync` from `DistributedDataParallel` to avoid pytorch accumalating gradients for every few steps inside the no_sync context.
+### **DDp in Pytorch**
+- Pytorch synchronizes gradients when `loss.backward` is called 
+- we can use `no_sync` from `DistributedDataParallel` to prevent gradient synchronization during backward.
 - use it with model(DDP class's instance) - `with model.no_sync():`.
-- the all-reduce op of sending accumalated gradients happens as soon as gradients are calculated for a set of params in one layer which leads to less Idle time due to communication overhead.
+- the all-reduce op of sending accumalated gradients happens as soon as a gradient bucket is ready
+
+## FSDP (Fully Sharded Data Parallelism)
+**What is in the GPU memory**
+Assume FP16 and x no. of params GPu stores
+- Parameters => 2x (2 bytes for float16)
+- Gradients => 2x
+- Optimizer State[Adam] ->
+  - Parameters copy 4x(4bytes for foat32)
+  - momentum 4x
+  - variance 4x
+  - all stored in float32
+By sharding our model across the nodes we can reduce the memory consumed
+FSDP is a data parallel that shards model's params, gradients and opimizer states across multiple nodes to reduce memory footprint
+
+### Why FSDP
+- Unlike DDP where model is loaded on each GPU node, FSDP allows ahrding model's params, gradients & optimizers across multiple GPUs reducing memory footprint, although comes with communication overhead b/w nodes.
+- overall memory usage scales better across nodes and so it can increase throughput by allowing a larger batch size for training
+
+### How FSDP works
+- we select the sharding we want 
+- on forward propogation : Allgathercollective(**communication operation where every process/GPU recieves the data from every other process**) operation is conducted to gather all req params from other processes or GPUs.  
+given 4 GPUs, and each GPU holds a different value:
+  - GPU 0: [1, 2]
+  - GPU 1: [3, 4]
+  - GPU 2: [5, 6]
+  - GPU 3: [7, 8]  
+  After AllGather, every GPU gets the concatenated data: [1, 2, 3, 4, 5, 6, 7, 8]
+
+- a forward pass is carried on for those points
+- unrelated params are discarded to free up memory
+- On backward propogation 
+  - first Allgather() (collective communication op - allows multiple processes GPUs to exchange their local data so every process recieves the data from all participating processes)
+GPU	Before AllGather	After AllGather
+GPU 0	[1, 2]	[1,2,3,4,5,6,7,8]
+GPU 1	[3, 4]	[1,2,3,4,5,6,7,8]
+GPU 2	[5, 6]	[1,2,3,4,5,6,7,8]
+GPU 3	[7, 8]	[1,2,3,4,5,6,7,8]
+
+<em>AllGather Collective: Refers to AllGather as a collective communication operation.</em>
+
+- backward prop is then carried on
+- further reduce and scatter operations are carried out to sync required gradients
+   - Reduce operation aggregates gradients across GPUs using SUM or AVG
+   - Scatter Operation - once gradients are aggregated relevant gardient shards are distributed to respective GPus.
+   - Each GPU receives only the gradient portion it needs to update its locally owned parameters.
+- In practice FSDP commonly uses ReduceScatter
+- finally unrelated shared params are released
+
+### DDP in Practice with PyTorch
+---
+
+1. Initialize distributed communication
+- Use torch.distributed.init_process_group(backend="nccl").
+- Get rank, local_rank and world_size from the distributed configuration/environment.
+- Set the appropriate CUDA device using torch.cuda.set_device(local_rank).
+2. Distribute the dataset
+- Use torch.utils.data.distributed.DistributedSampler(train_dataset, shuffle=True).
+- Pass it to DataLoader as sampler=train_sampler and keep shuffle=False.
+- Call train_sampler.set_epoch(epoch) every epoch.
+3. Wrap the model
+- Use torch.nn.parallel.DistributedDataParallel (DDP) to wrap your model.
+- Example: model = DDP(model, device_ids=[local_rank]).
+- Access custom methods through model.module, e.g. model.module.encode().
+4. Gradient synchronization and collective operations
+- DDP automatically uses AllReduce during loss.backward() to synchronize gradients across GPUs.
+- For manual collective communication, PyTorch provides torch.distributed APIs:
+  - dist.all_gather() – Gather data from all GPUs.
+  - dist.all_reduce() – Aggregate data across GPUs.
+  - dist.reduce_scatter() – Reduce and distribute data shards.
+  - dist.broadcast() – Share data from one GPU with all others.
+- You generally don't need to manually invoke these for standard DDP training.
+5. Checkpointing and logging
+- Initialize W&B and save checkpoints using if rank == 0.
+- Save model state, optimizer state, scheduler state and epoch/global step.
+- Use dist.destroy_process_group() after training.
